@@ -1,0 +1,70 @@
+<div id="storage-title-motion">
+  <div class="comparisons">
+    <section aria-label="App title animation">
+      <h3>App title</h3>
+      <div class="window">
+        <div class="app-title"><span class="sweep">Desktop Storage</span></div>
+        <div class="path"><i data-lucide="house" aria-hidden="true"></i> Workspace</div>
+        <div class="entry"><span class="ring"></span><i data-lucide="folder" aria-hidden="true"></i><span>Projects</span><span class="size" data-result></span></div>
+        <div class="entry"><span class="ring"></span><i data-lucide="folder" aria-hidden="true"></i><span>Notes</span><span class="size">12 MiB</span></div>
+      </div>
+    </section>
+    <section aria-label="Folder name animation">
+      <h3>Folder name</h3>
+      <div class="window">
+        <div class="app-title">Desktop Storage</div>
+        <div class="path"><i data-lucide="house" aria-hidden="true"></i> Workspace</div>
+        <div class="entry"><span class="ring"></span><i data-lucide="folder" aria-hidden="true"></i><span class="sweep">Projects</span><span class="size" data-result></span></div>
+        <div class="entry"><span class="ring"></span><i data-lucide="folder" aria-hidden="true"></i><span>Notes</span><span class="size">12 MiB</span></div>
+      </div>
+    </section>
+  </div>
+  <div class="viz-row">
+    <button class="btn" type="button">Replay measurement</button>
+    <span class="text-small" role="status" aria-live="polite"></span>
+  </div>
+</div>
+<style>
+  #storage-title-motion .comparisons { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr)); gap:16px; margin-bottom:16px }
+  #storage-title-motion h3 { margin:0 0 8px }
+  #storage-title-motion .window { background:#fafafa; border:1px solid #ccc; border-radius:8px; padding:16px; color:#242424; font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+  #storage-title-motion .app-title { font-size:24px; font-weight:400; margin:0 0 10px }
+  #storage-title-motion .path { display:flex; align-items:center; gap:10px; padding:5px 0 12px; margin-bottom:3px; border-bottom:1px solid #ccc }
+  #storage-title-motion .entry { display:grid; grid-template-columns:18px 18px minmax(0,1fr) auto; align-items:center; gap:8px; height:36px }
+  #storage-title-motion .ring { width:16px; height:16px; border:1.5px solid #444; border-radius:50% }
+  #storage-title-motion .window svg { width:18px; height:18px }
+  #storage-title-motion .size { font-variant-numeric:tabular-nums }
+  #storage-title-motion .sweep { display:inline-block; justify-self:start }
+  #storage-title-motion.running .sweep {
+    background:linear-gradient(100deg,#242424 32%,#777 48%,#777 52%,#242424 68%);
+    background-size:300% 100%; background-clip:text; -webkit-background-clip:text; color:transparent;
+    animation:storage-type-sweep 1.6s ease-in-out infinite;
+  }
+  @keyframes storage-type-sweep { from {background-position:100% 0} to {background-position:0 0} }
+  @media(prefers-reduced-motion:reduce),(forced-colors:active) {
+    #storage-title-motion.running .sweep { background:none; color:inherit; animation:none; text-decoration:underline dotted; text-underline-offset:4px }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('storage-title-motion');
+  const status = root.querySelector('[role="status"]');
+  const sizes = root.querySelectorAll('[data-result]');
+  let timer;
+  function play() {
+    clearTimeout(timer);
+    root.classList.remove('running');
+    void root.offsetWidth;
+    root.classList.add('running');
+    for (const size of sizes) size.textContent = '';
+    status.textContent = 'Measuring Projects';
+    timer = setTimeout(() => {
+      root.classList.remove('running');
+      for (const size of sizes) size.textContent = '248 MiB';
+      status.textContent = 'Measurement complete';
+    }, 4800);
+  }
+  root.querySelector('button').addEventListener('click', play);
+  play();
+})();
+</script>
