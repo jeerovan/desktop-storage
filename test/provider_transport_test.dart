@@ -4,11 +4,101 @@ import 'dart:io';
 import 'package:desktop_storage/filesystem.dart';
 import 'package:desktop_storage/provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show BuildContext;
 
 StorageEntry sample(String name, bool eligible) =>
     StorageEntry('/private-fixture/$name', 'file', '1', name, 5, 512, eligible);
 
+class PreviewReceipt extends DirectoryAI {
+  String? approved;
+  @override
+  Future<bool> confirm(
+    BuildContext context,
+    ProviderSettings config,
+    String metadata, {
+    required String title,
+    required String note,
+  }) async {
+    approved = metadata;
+    return true;
+  }
+}
+
+class UnusedDialogContext extends Fake implements BuildContext {}
+
 void main() {
+  test(
+    'inactive analysis sends the approved metadata and maps full-path hints only to eligible folders',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final entries = [
+        for (final name in ['one', 'two'])
+          StorageEntry(
+            '/work/$name/archive',
+            'folder',
+            'dev',
+            name,
+            501,
+            null,
+            name == 'two',
+          )..modified = DateTime.utc(2020, 1, 1),
+      ];
+      final receipt = server.first.then((req) async {
+        final envelope = jsonDecode(await utf8.decoder.bind(req).join());
+        final metadata = envelope['messages'][1]['content'];
+        final response = {
+          'summary': 'Review the selected archives.',
+          'hints': [
+            for (final path in [
+              entries.first.path,
+              entries.last.path,
+              'archive',
+              '/missing',
+            ])
+              {
+                'name': path,
+                'reason': 'Inspect its owner.',
+                'uncertainty': 'Its purpose is unknown.',
+              },
+          ],
+        };
+        req.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': jsonEncode(response)},
+              },
+            ],
+          }),
+        );
+        await req.response.close();
+        return metadata;
+      });
+      final ai = PreviewReceipt();
+      final result = await ai.askInactive(
+        UnusedDialogContext(),
+        '/work',
+        5,
+        DateTime.utc(2026, 1),
+        entries,
+        false,
+        true,
+        config: ProviderSettings(
+          'http://127.0.0.1:${server.port}/v1',
+          'fixture',
+          '',
+        ),
+        current: () => true,
+      );
+      expect(await receipt, ai.approved);
+      final data = jsonDecode(ai.approved!);
+      expect(data['partialCoverage'], true);
+      expect(data['olderThanCalendarMonths'], 5);
+      expect(data['folders'][1]['path'], entries.last.path);
+      expect(result!.hints.keys, [entries.last.id]);
+    },
+  );
   test(
     'Gemma responses use only the final JSON after a closed thought block',
     () async {

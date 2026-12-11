@@ -25,17 +25,23 @@ class DirectoryAI {
     BuildContext context,
     String path,
     List<StorageEntry> entries, {
+    bool selectedOnly = false,
     required ProviderSettings config,
     required bool Function() current,
   }) async {
     final shown = entries.take(200).toList();
     final metadata = jsonEncode({
       'folder': path,
+      if (selectedOnly) 'subset': 'selected entries',
       'entries': [
         for (final e in shown)
           {
             'name': e.name,
             'type': e.kind,
+            if (selectedOnly) 'path': e.path,
+            if (!e.canTrash || selectedOnly) 'eligibleForTrash': e.canTrash,
+            if (e.requiresAccess) 'requiresAccess': true,
+            if (e.containsLockedItems) 'containsLockedItems': true,
             'logicalBytes': e.bytes,
             if (e.issue != null) 'partial': true,
           },
@@ -51,6 +57,61 @@ class DirectoryAI {
     );
     if (!approved || !current()) return null;
     return request(config, metadata, shown);
+  }
+
+  Future<Advice?> askInactive(
+    BuildContext context,
+    String scope,
+    int months,
+    DateTime cutoff,
+    List<StorageEntry> folders,
+    bool selectedOnly,
+    bool partial, {
+    required ProviderSettings config,
+    required bool Function() current,
+  }) async {
+    final shown = folders.take(200).toList();
+    final metadata = jsonEncode({
+      'scope': scope,
+      'olderThanCalendarMonths': months,
+      'modifiedBefore': cutoff.toUtc().toIso8601String(),
+      'subset': selectedOnly ? 'selected folders' : 'matching folders',
+      'partialCoverage': partial,
+      'omitted': folders.length - shown.length,
+      'folders': [
+        for (final e in shown)
+          {
+            'path': e.path,
+            'logicalBytes': e.bytes,
+            'latestContentModification': e.modified!.toUtc().toIso8601String(),
+            'eligibleForTrash': e.canTrash,
+          },
+      ],
+    });
+    if (!await confirm(
+          context,
+          config,
+          metadata,
+          title: 'Share inactive folder metadata?',
+          note:
+              'Includes full paths, logical sizes and the latest modification in each folder’s contents. '
+              '${folders.length - shown.length} folders omitted.',
+        ) ||
+        !current()) {
+      return null;
+    }
+    return _send(
+      config,
+      metadata,
+      {
+        for (final e in shown)
+          if (e.canTrash) e.path: e.id,
+      },
+      'Explain which inactive folders merit manual review. The date is the newest modification among '
+      'descendant entries, not the last time someone opened or used the data. Age and size alone do '
+      'not establish that deletion is safe. Use the exact full path for each hint. Only suggest '
+      'listed, eligible folders for cleanup. Explain protected selections in the summary. Account for the selected subset and incomplete coverage.',
+    );
   }
 
   Future<bool> confirm(
@@ -96,9 +157,9 @@ class DirectoryAI {
     metadata,
     {
       for (final e in snapshot)
-        if (e.eligible && !e.requiresAccess) e.name: e.id,
+        if (e.canTrash) e.name: e.id,
     },
-    'Use the folder path and its immediate entries to explain the folder in one or two sentences. Each hint must use the exact entry name.',
+    'Use the folder path and metadata to explain the selection, or the directory if no subset is specified. Explain protected entries in the summary. Only suggest cleanup for eligible entries. Each hint must use the exact entry name.',
   );
 
   Future<Advice> analyze(

@@ -1,4 +1,6 @@
 import 'fixture_path.dart';
+import 'provider_test.dart' show PreviewProvider;
+import 'dart:convert';
 import 'dart:async';
 import 'package:desktop_storage/filesystem.dart';
 import 'package:desktop_storage/main.dart';
@@ -49,6 +51,20 @@ class Fixture extends StorageFs {
             true,
           ),
         ];
+}
+
+class ReviewTree extends MixedTrash {
+  @override
+  Future<List<StorageEntry>> list(String path) async => [
+    StorageEntry(fixturePath('/protected'), 'folder', '1', 'p', 10, 512, false),
+    ...await super.list(path),
+  ];
+  final moved = <String>[];
+  @override
+  Future<void> trash(StorageEntry entry) async {
+    moved.add(entry.name);
+    await super.trash(entry);
+  }
 }
 
 class MixedTrash extends Fixture {
@@ -235,6 +251,65 @@ class CountingScan extends ScanSession {
 }
 
 void main() {
+  testWidgets('Clear selection resets every ring in All', (tester) async {
+    final fs = ReviewTree();
+    await tester.pumpWidget(StorageApp(fs: fs));
+    await tester.pumpAndSettle();
+    for (final name in ['protected', 'a']) {
+      await tester.tap(
+        find.byWidgetPredicate((w) => w is SelectionRing && w.name == name),
+      );
+      await tester.pump();
+    }
+    expect(find.text('2 selected'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear selection'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsNothing);
+    expect(find.byTooltip('Clear selection'), findsNothing);
+    expect(find.textContaining('to Trash'), findsNothing);
+    expect(
+      tester
+          .widgetList<SelectionRing>(find.byType(SelectionRing))
+          .any((ring) => ring.selected),
+      isFalse,
+    );
+    expect(fs.moved, isEmpty);
+  });
+  testWidgets(
+    'All previews a protected selection and moves only eligible items',
+    (tester) async {
+      final fs = ReviewTree(), ai = PreviewProvider();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Browser(fs: fs, ai: ai),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder ring(String name) =>
+          find.byWidgetPredicate((w) => w is SelectionRing && w.name == name);
+      await tester.tap(ring('protected'));
+      await tester.pump();
+      expect(find.byTooltip('Cannot move to Trash'), findsOneWidget);
+      expect(find.byTooltip('Folder access required'), findsNothing);
+      expect(find.text('Move to Trash'), findsNothing);
+      await tester.tap(find.text('Ask AI'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle();
+      final payload = jsonDecode(ai.sent!);
+      expect(payload['subset'], 'selected entries');
+      final entry = (payload['entries'] as List).single;
+      expect(entry['path'], fixturePath('/protected'));
+      expect(entry['eligibleForTrash'], false);
+      await tester.tap(ring('a'));
+      await tester.pump();
+      await tester.tap(find.text('Move 1 to Trash'));
+      await tester.pumpAndSettle();
+      expect(fs.moved, ['a']);
+      expect(tester.widget<SelectionRing>(ring('protected')).selected, isTrue);
+      expect(find.text('Move to Trash'), findsNothing);
+    },
+  );
   test('storage values use decimal units at disk capacity boundaries', () {
     expect(formatSize(999), '999 B');
     expect(formatSize(1_000), '1.0 kB');
@@ -323,6 +398,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Folder access required'), findsOneWidget);
     expect(find.text('/'), findsNothing);
+    expect(find.byTooltip('Cannot move to Trash'), findsOneWidget);
+    await tester.tap(find.byType(SelectionRing));
+    await tester.pump();
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('Move to Trash'), findsNothing);
+    expect(fs.opened, [fixturePath('/')]);
     await tester.tap(find.text('vault'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));

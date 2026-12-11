@@ -92,11 +92,18 @@ static string kind(mode_t mode) {
 
 #include "folder_scan.h"
 
-static int list(const string& path, const std::map<string, bool>& volumes, const std::set<string>& grants) {
-  DIR* dir = opendir(path.c_str());
+static int list(const string& path, const std::map<string, bool>& volumes, const std::set<string>& grants,
+                const char* expectedDevice, const char* expectedInode) {
+  const bool dated = expectedDevice != nullptr;
+  int fd = open(path.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | (dated ? O_NOFOLLOW : 0));
+  DIR* dir = fd < 0 ? nullptr : fdopendir(fd);
+  if (fd >= 0 && !dir) { int saved = errno; close(fd); errno = saved; }
   if (!dir) { int error=errno; fail(strerror(error)); return error==EPERM || error==EACCES ? 77 : 1; }
   struct stat parent {};
   if (fstat(dirfd(dir), &parent)) { closedir(dir); return fail("Unable to identify directory"); }
+  if (dated && (std::to_string(parent.st_dev) != expectedDevice || std::to_string(parent.st_ino) != expectedInode)) {
+    closedir(dir); return fail("Folder changed before expansion");
+  }
   int error = 0;
   for (;;) {
     errno = 0;
@@ -109,6 +116,7 @@ static int list(const string& path, const std::map<string, bool>& volumes, const
         privacyBoundary(child,volumes) && !grants.count(child)) {
       field(name); field(volumes.count(child) ? "locked-mount" : "locked-folder");
       field("0"); field(std::to_string(entry->d_ino)); field("0"); field("0"); field("no");
+      if (dated) field("");
       continue;
     }
     struct stat st {};
@@ -123,6 +131,7 @@ static int list(const string& path, const std::map<string, bool>& volumes, const
     field(std::to_string(st.st_dev)); field(std::to_string(st.st_ino));
     field(std::to_string(st.st_size)); field(std::to_string(st.st_blocks * 512LL));
     field(valid && !denied && !boundary && !protectedPath(child, volumes) && kind(st.st_mode) != "special" ? "yes" : "no");
+    if (dated) field(valid ? std::to_string(st.st_mtime) : "");
   }
   closedir(dir);
   if (!error) return 0;
@@ -163,13 +172,31 @@ int main(int argc, char** argv) {
   if (argc < 3 || argv[2][0] != '/') return fail("Expected an absolute path");
   string path(argv[2]);
   std::set<string> grants;
-  if (operation == "list" || operation == "scan" || operation == "recent") {
-    int first = operation == "list" ? 3 : operation == "recent" ? 4 : 5;
+  bool listing = operation == "list" || operation == "list-dated";
+  if (listing || operation == "scan" || operation == "recent" || operation == "inactive") {
+    const bool dated = operation == "list-dated";
+    if (dated && argc < 5) return fail("Missing folder identity");
+    int first = dated || operation == "scan" ? 5 : listing ? 3 : 4;
     for (int i=first;i<argc;i++) grants.insert(argv[i]);
     if (privacyBoundary(path,volumes) && !grants.count(path)) {
       fail("Folder access required"); return 77;
     }
-    if (operation == "list") return list(path,volumes,grants);
+    if (listing) return list(path,volumes,grants,dated ? argv[3] : nullptr, dated ? argv[4] : nullptr);
+  }
+  if (operation == "inactive") {
+    if (argc < 4) return fail("Missing inactivity cutoff");
+    char* end = nullptr;
+    long long cutoff = strtoll(argv[3], &end, 10);
+    struct stat st {};
+    if (*end || cutoff <= 0 || lstat(path.c_str(), &st) || !S_ISDIR(st.st_mode))
+      return fail("Invalid inactivity scan");
+    FolderScan scan(volumes, grants, false);
+    scan.inactiveBefore = cutoff;
+    auto total = scan.walk(AT_FDCWD, path, path, st);
+    if (total.denied) { fail("Folder access required"); return 77; }
+    field(""); field(""); field(""); field("0"); field("0");
+    field(total.issue.empty() ? "complete" : "partial");
+    return 0;
   }
   if (operation == "recent") {
     if (argc < 4) return fail("Missing scan time");

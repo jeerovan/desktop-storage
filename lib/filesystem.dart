@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'size_cache.dart';
 
+part 'inactive_scan.dart';
+
 class StorageEntry {
   StorageEntry(
     this.path,
@@ -18,6 +20,7 @@ class StorageEntry {
   final bool eligible;
   int? bytes, allocated;
   String? issue;
+  DateTime? modified;
   bool requiresAccess = false;
   bool containsLockedItems = false;
   void restore(FolderSize size) {
@@ -36,10 +39,12 @@ class StorageEntry {
     issue: issue,
     denied: requiresAccess,
     containsLockedItems: containsLockedItems,
-    reviewable: eligible && !requiresAccess,
+    reviewable: canTrash,
   );
   String get name => p.rootPrefix(path) == path ? path : p.basename(path);
   String get id => '$path\u0000$device\u0000$inode';
+  bool get canTrash => eligible && !requiresAccess;
+  bool get selectable => folder || kind == 'mount' || canTrash;
   bool get folder => kind == 'folder';
 }
 
@@ -59,6 +64,7 @@ class StorageFs {
       Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? root;
 
   final grants = <String>{};
+  InactiveScan startInactiveScan() => InactiveScan();
   ScanSession startScan() => ScanSession();
   String get executable {
     final runner = p.dirname(Platform.resolvedExecutable);
@@ -90,23 +96,39 @@ class StorageFs {
 
   Future<List<String>> volumes() => run(['volumes']);
 
-  Future<List<StorageEntry>> list(String path) async {
-    final fields = await run(['list', path, ...grants]);
+  Future<List<StorageEntry>> list(String path) => _list(path, null);
+  Future<List<StorageEntry>> listDated(StorageEntry folder) =>
+      _list(folder.path, folder);
+
+  Future<List<StorageEntry>> _list(String path, StorageEntry? folder) async {
+    final dated = folder != null;
+    final fields = await run([
+      dated ? 'list-dated' : 'list',
+      path,
+      if (folder != null) ...[folder.device, folder.inode],
+      ...grants,
+    ]);
     final entries = <StorageEntry>[];
-    for (var i = 0; i < fields.length; i += 7) {
+    for (var i = 0; i < fields.length; i += dated ? 8 : 7) {
       final rawKind = fields[i + 1];
       final locked = rawKind.startsWith('locked-');
       final kind = locked ? rawKind.substring(7) : rawKind;
       entries.add(
         StorageEntry(
-          p.join(path, fields[i]),
-          kind,
-          fields[i + 2],
-          fields[i + 3],
-          kind == 'file' ? int.parse(fields[i + 4]) : null,
-          kind == 'file' ? int.parse(fields[i + 5]) : null,
-          fields[i + 6] == 'yes',
-        )..requiresAccess = locked,
+            p.join(path, fields[i]),
+            kind,
+            fields[i + 2],
+            fields[i + 3],
+            kind == 'file' ? int.parse(fields[i + 4]) : null,
+            kind == 'file' ? int.parse(fields[i + 5]) : null,
+            fields[i + 6] == 'yes',
+          )
+          ..requiresAccess = locked
+          ..modified = dated && fields[i + 7].isNotEmpty
+              ? DateTime.fromMillisecondsSinceEpoch(
+                  int.parse(fields[i + 7]) * 1000,
+                )
+              : null,
       );
     }
     return entries;

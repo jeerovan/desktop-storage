@@ -2,10 +2,17 @@
 
 Desktop Storage is a Flutter app for Windows, macOS, and Debian that helps you find which folders use disk space, see what grew recently, and move selected items to Trash.
 
+## Finding leftovers after an uninstall
+
+Uninstalling an app can leave behind settings, caches, and downloaded files. These can be hard to spot in a disk usage view sorted by size, especially when they are spread across several small folders. The **Inactive** tab helps you find possible leftovers by showing folders whose contents have gone unchanged for months.
+
+Open the area you want to inspect in **All**, switch to **Inactive**, and choose an age cutoff. Expand a result and look at its path and filenames for a connection to an app you removed. The same results can include archives and read-only files you still use, because reading a file can leave its modification date unchanged. Use the date to narrow your search and the contents to decide what to keep.
+
 ## Using the app
 
-- **Browse** starts at the system drive root on Windows and `/` on macOS and Debian. Open a folder to inspect its contents, click a breadcrumb to return to an ancestor, or use Home to return to the root. Folder sizes appear as scans finish. Long-press an item for details.
+- **All** starts at the system drive root on Windows and `/` on macOS and Debian. Open a folder to inspect its contents, click a breadcrumb to return to an ancestor, or use Home to return to the root. Folder sizes appear as scans finish. Long-press an item for details.
 - **Measured Size** totals the file sizes the app could read and displays them in decimal units (1 GB = 1,000,000,000 bytes). A padlock beside a size means some contents could not be measured. Select items with the circles beside their names and confirm before moving them to Trash.
+- **Inactive** finds folders below the folder open in All whose newest content modification is older than 1, 3, 5 or 12 calendar months. Expand a result to inspect its contents, sort by size or oldest date, and select folders for Ask AI. In both tabs, a crossed-out trash can beside a gray folder name means you can select it for AI review. Move to Trash acts only on eligible selections. Inactive rechecks each selected folder before moving it and keeps the remaining results in place. Modified dates reflect the last scan. Use Refresh to check for other disk changes. A lock indicates that the folder or some of its contents need permission. Ask AI previews metadata for the selection or, with nothing selected, the matching folders.
 - **Recent**, in the three-dot menu, shows folders with at least 100 MiB of recently modified files or measured net growth within seven days. Open a result to inspect the files behind it.
 - **AI**, also in the menu, lets you configure multiple models, select one, and import or export model settings. You can ask about the current folder or analyze the overall storage distribution. Review the metadata preview before sending it to your chosen provider. Browsing and cleanup work without a model.
 

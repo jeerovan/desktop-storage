@@ -39,7 +39,9 @@ struct Measurement {
   string issue;
   bool denied = false;
   bool containsLockedItems = false;
+  long long latestContent = INT64_MIN;
   void add(const Measurement& child) {
+    latestContent = std::max(latestContent, child.latestContent);
     bytes += child.bytes;
     allocated += child.allocated;
     containsLockedItems |= child.denied || child.containsLockedItems;
@@ -77,6 +79,7 @@ class FolderScan {
   const std::set<string>& grants;
   const bool stream;
   RecentWalk* recent = nullptr;
+  long long inactiveBefore = 0;
   std::map<string,SavedFolder> saved;
 
   FolderScan(const std::map<string,bool>& mounts, const std::set<string>& allowed, bool emit)
@@ -131,6 +134,12 @@ class FolderScan {
         }
       }
     }
+    if (inactiveBefore && result.bytes > 0 && result.issue.empty() &&
+        result.latestContent < inactiveBefore) {
+      field(path); field(std::to_string(identity.st_dev)); field(std::to_string(identity.st_ino));
+      field(std::to_string(result.bytes)); field(std::to_string(result.latestContent));
+      field(protectedPath(path, volumes) ? "no" : "yes");
+    }
     if (stream) {
       field(path); field(std::to_string(identity.st_dev)); field(std::to_string(identity.st_ino));
       field(std::to_string(result.bytes)); field(std::to_string(result.allocated)); field(result.issue);
@@ -163,9 +172,9 @@ class FolderScan {
         return;
       }
       string name(entry->d_name);
-      if (name=="." || name==".." || entry->d_type==DT_LNK) continue;
+      if (name=="." || name==".." || (!inactiveBefore && entry->d_type==DT_LNK)) continue;
       string path = (parent=="/" ? "" : parent)+"/"+name;
-      if (volumes.count(path)) { if (recent) recent->skip(path, true); continue; }
+      if (volumes.count(path)) { if (inactiveBefore) result.issue = "Contains a mount"; if (recent) recent->skip(path, true); continue; }
       if ((entry->d_type == DT_DIR || entry->d_type == DT_UNKNOWN) &&
           privacyBoundary(path,volumes) && !grants.count(path)) {
         if (recent) recent->skip(path);
@@ -179,7 +188,8 @@ class FolderScan {
         result.containsLockedItems |= error == EACCES || error == EPERM;
         result.issue=strerror(error); if (recent) recent->skip(path); continue;
       }
-      if (st.st_dev!=device) { if (recent) recent->skip(path, true); continue; }
+      if (st.st_dev!=device) { if (inactiveBefore) result.issue = "Contains a mount"; if (recent) recent->skip(path, true); continue; }
+      if (inactiveBefore) result.latestContent = std::max(result.latestContent, static_cast<long long>(st.st_mtime));
       if (S_ISDIR(st.st_mode)) result.add(walk(dirfd(dir),name,path,st));
       else if (S_ISREG(st.st_mode)) {
         const long long bytes = st.st_blocks * 512LL;

@@ -125,3 +125,15 @@ T12 passed on the Windows desktop with a fresh, isolated DPAPI store. The native
 The portable ZIP contains the complete release directory. All 15 extracted files matched the release byte-for-byte. The extracted app opened on the signed-in desktop and its helper passed the native checks. The Windows and Mac copies of the archive have the same SHA-256 digest.
 
 The Windows declared-evidence check matched six cases for release startup, browsing and recovery, Recent activity, AI model selection, configuration transfer, and mapped-drive reconnection.
+
+## Inactive folders
+
+T13 · All and Inactive tabs — completed on macOS. Scan below the folder open in All, use the newest modification among all descendant entries without following links or crossing mounts, and omit empty, zero-byte and incomplete candidates. Use calendar-month cutoffs of 1, 3, 5 or 12. On macOS, 32 Flutter tests, 13 packaged-helper checks and the dedicated desktop journey passed. The journey verified real expansion, safe rejection after a recent change, system Trash and recovery. A loopback provider received the approved metadata. The broader desktop journey stopped at the existing Keychain profile read. The Debian 12 x86_64 desktop journey also passed for expansion, changed-folder rejection and system Trash recovery. The Windows x64 desktop journey passed for the same behaviors, including Recycle Bin recovery.
+
+T14 · Protected folder selection — completed in the macOS debug preview. All and Inactive allow AI review of protected folders, show a crossed-out trash can beside their names, and limit Trash to eligible selections. All 33 Flutter tests passed. In the running macOS app, selecting /System kept Ask AI available and hid the Trash action. Mixed selections and AI payloads were checked with fixture storage and a test provider.
+
+T15 · Preserve Inactive results after Trash — completed on macOS, Debian 12 x86_64 and Windows x64. A successful move updates the existing inventory, ancestor sizes and expanded rows. A regression test checks the scan scope and scroll offset. All 37 Flutter tests passed, and the macOS journey verified the expanded sibling through both a rejected move and a successful system Trash move and recovery.
+
+The Debian release review passed static analysis, 37 Flutter tests and 12 Linux helper checks. The current AppImage and tarball both opened under Xvfb. Both Debian packages display the native window title `desktop_storage`.
+
+The updated Windows x64 checkout passed static analysis and all 37 Flutter tests with Flutter 3.50.2. An extracted portable release opened on the signed-in desktop. All 14 extracted files matched the release. The packaged helper verified dates, access controls and Recycle Bin recovery. Setup compiled with the 10 DLLs in the selected x64 VC143 redistributable directory. Its wizard opened on the signed-in desktop and was dismissed before installation.

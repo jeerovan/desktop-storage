@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'size_cache.dart';
 import 'ai_page.dart';
 import 'recent_page.dart';
+import 'inactive_page.dart';
 import 'storage_overview.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -27,7 +28,8 @@ class StorageApp extends StatelessWidget {
 }
 
 class Browser extends StatefulWidget {
-  const Browser({super.key, required this.fs});
+  const Browser({super.key, required this.fs, this.ai});
+  final DirectoryAI? ai;
   final StorageFs fs;
   @override
   State<Browser> createState() => _BrowserState();
@@ -37,10 +39,25 @@ class _BrowserState extends State<Browser> {
   final sizes = SizeCache();
   final storageIndex = StorageIndex();
   bool accessDenied = false;
+  bool inactive = false, inactiveBusy = false;
+  int inactiveRevision = 0;
+  void _tab(int index) {
+    final next = index == 1;
+    if (next == inactive || deleting || inactiveBusy) return;
+    adviceGeneration++;
+    ai.close();
+    session.cancel();
+    setState(() {
+      inactive = next;
+      asking = false;
+    });
+    if (!next) _open(path, same: true, keep: Set.of(selected));
+  }
+
   final scroll = ScrollController();
   final selected = <String>{};
   final hints = <String, String>{};
-  final ai = DirectoryAI();
+  late final ai = widget.ai ?? DirectoryAI();
   late String path = widget.fs.root;
   String? error, feedback, explanation;
   List<StorageEntry> rows = [];
@@ -115,10 +132,15 @@ class _BrowserState extends State<Browser> {
         _sort();
         storageIndex.remember(target, rows);
         loading = false;
-        selected.addAll(contents.map((e) => e.id).where(keep.contains));
+        selected.addAll(
+          contents
+              .where((e) => e.selectable && keep.contains(e.id))
+              .map((e) => e.id),
+        );
       });
       unawaited(_space(target, ticket));
       for (final item in pending) {
+        if (inactive) return;
         if (ticket != generation || scan.cancelled) return;
         try {
           await scan.measure(widget.fs, item);
@@ -127,7 +149,7 @@ class _BrowserState extends State<Browser> {
         }
         if (ticket != generation || scan.cancelled) return;
         if (item.bytes != null) sizes.put(item.path, item.measurement);
-        if (item.requiresAccess) selected.remove(item.id);
+        if (!item.selectable) selected.remove(item.id);
         _sortWithAnchor();
       }
     } catch (e) {
@@ -149,6 +171,7 @@ class _BrowserState extends State<Browser> {
   }
 
   void _invalidate(String target, {FolderSize? removed}) {
+    if (!inactive) inactiveRevision++;
     sizes.invalidate(target, removed: removed);
     storageIndex.invalidate(target);
     if (Platform.isMacOS && target != '/') {
@@ -212,27 +235,40 @@ class _BrowserState extends State<Browser> {
     scroll.jumpTo(next.clamp(0, scroll.position.maxScrollExtent));
   }
 
+  void _clearAdvice() {
+    adviceGeneration++;
+    if (asking) ai.close();
+    asking = false;
+    explanation = null;
+    hints.clear();
+  }
+
   void _toggle(StorageEntry item) => setState(() {
+    _clearAdvice();
     if (!selected.remove(item.id)) selected.add(item.id);
   });
 
+  Iterable<StorageEntry> get trashSelection =>
+      rows.where((e) => selected.contains(e.id) && e.canTrash);
+
   Future<void> _trash() async {
-    if (deleting) return;
+    final items = trashSelection.toList();
+    if (deleting || items.isEmpty) return;
     session.cancel();
     setState(() => deleting = true);
     final failures = <String>[];
-    final retry = <String>{};
+    final retry = Set.of(selected);
     var moved = 0;
-    for (final item in rows.where((e) => selected.contains(e.id)).toList()) {
+    for (final item in items) {
       try {
         await widget.fs.trash(item);
         final known =
             item.bytes != null && item.allocated != null && item.issue == null;
         _invalidate(item.path, removed: known ? item.measurement : null);
+        retry.remove(item.id);
         moved++;
       } catch (e) {
         failures.add('${item.name}: $e');
-        retry.add(item.id);
       }
     }
     if (!mounted) return;
@@ -263,6 +299,7 @@ class _BrowserState extends State<Browser> {
             setState(() {
               explanation = null;
               hints.clear();
+              if (!forFolder) inactiveRevision++;
             });
           }
         },
@@ -288,7 +325,10 @@ class _BrowserState extends State<Browser> {
       final result = await ai.ask(
         context,
         path,
-        List.of(rows),
+        selected.isEmpty
+            ? List.of(rows)
+            : rows.where((e) => selected.contains(e.id)).toList(),
+        selectedOnly: selected.isNotEmpty,
         config: config,
         current: () => mounted && ticket == adviceGeneration,
       );
@@ -395,250 +435,324 @@ class _BrowserState extends State<Browser> {
     const totalsStyle = TextStyle(fontWeight: FontWeight.bold);
     final actions = !loading && !deleting;
     final media = MediaQuery.sizeOf(context);
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: EdgeInsets.all(media.width < 600 ? 12 : 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    'Desktop Storage',
-                    style: Theme.of(context).textTheme.headlineSmall,
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: EdgeInsets.all(media.width < 600 ? 12 : 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Desktop Storage',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!inactive)
+                          OutlinedButton.icon(
+                            onPressed: asking
+                                ? _cancelAdvice
+                                : actions && error == null
+                                ? _ask
+                                : null,
+                            icon: const Icon(Icons.auto_awesome_outlined),
+                            label: Text(asking ? 'Cancel request' : 'Ask AI'),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: 'More options',
+                          icon: const Icon(Icons.more_vert),
+                          enabled: !inactiveBusy,
+                          onSelected: _menuAction,
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 'AI',
+                              enabled: actions && !asking,
+                              child: const Text('AI'),
+                            ),
+                            PopupMenuItem(
+                              value: 'Recent',
+                              enabled: actions && !asking,
+                              child: const Text('Recent'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'Guide',
+                              child: Text('Guide'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                IgnorePointer(
+                  ignoring: deleting || inactiveBusy,
+                  child: TabBar(
+                    onTap: _tab,
+                    tabs: const [
+                      Tab(text: 'All'),
+                      Tab(text: 'Inactive'),
+                    ],
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: IndexedStack(
+                    index: inactive ? 1 : 0,
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: asking
-                            ? _cancelAdvice
-                            : actions && error == null
-                            ? _ask
-                            : null,
-                        icon: const Icon(Icons.auto_awesome_outlined),
-                        label: Text(asking ? 'Cancel request' : 'Ask AI'),
-                      ),
-                      PopupMenuButton<String>(
-                        tooltip: 'More options',
-                        icon: const Icon(Icons.more_vert),
-                        onSelected: _menuAction,
-                        itemBuilder: (_) => [
-                          PopupMenuItem(
-                            value: 'AI',
-                            enabled: actions && !asking,
-                            child: const Text('AI'),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              IconButton(
+                                tooltip: 'Home',
+                                onPressed: deleting
+                                    ? null
+                                    : () => _open(widget.fs.root),
+                                icon: const Icon(Icons.home_outlined),
+                              ),
+                              Expanded(
+                                child: Breadcrumbs(
+                                  path: path,
+                                  onOpen: deleting
+                                      ? null
+                                      : (value) => _open(value),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Refresh',
+                                onPressed: deleting
+                                    ? null
+                                    : () {
+                                        if (accessDenied) {
+                                          _requestAccess(path);
+                                          return;
+                                        }
+                                        _invalidate(path);
+                                        _open(
+                                          path,
+                                          same: true,
+                                          keep: Set.of(selected),
+                                        );
+                                      },
+                                icon: const Icon(Icons.refresh),
+                              ),
+                            ],
                           ),
-                          PopupMenuItem(
-                            value: 'Recent',
-                            enabled: actions && !asking,
-                            child: const Text('Recent'),
+                          if (explanation != null)
+                            _notice(
+                              explanation!,
+                              () => setState(() => explanation = null),
+                              key: const ValueKey('directory-explanation'),
+                            ),
+                          if (feedback != null)
+                            _notice(
+                              feedback!,
+                              () => setState(() => feedback = null),
+                            ),
+                          const Divider(),
+                          Expanded(
+                            child: loading
+                                ? const Center(
+                                    child: CircularProgressIndicator(),
+                                  )
+                                : error != null
+                                ? Center(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SelectableText(error!),
+                                        if (accessDenied)
+                                          TextButton(
+                                            onPressed: () =>
+                                                _requestAccess(path),
+                                            child: const Text('Retry access'),
+                                          ),
+                                      ],
+                                    ),
+                                  )
+                                : rows.isEmpty
+                                ? const Center(child: Text('Empty folder'))
+                                : ListView.builder(
+                                    controller: scroll,
+                                    itemExtent: extent,
+                                    itemCount: rows.length,
+                                    findChildIndexCallback: (key) {
+                                      final i = rows.indexWhere(
+                                        (e) => ValueKey(e.id) == key,
+                                      );
+                                      return i < 0 ? null : i;
+                                    },
+                                    itemBuilder: (context, i) {
+                                      final e = rows[i];
+                                      final awaitingSize =
+                                          e.folder &&
+                                          !e.requiresAccess &&
+                                          e.bytes == null &&
+                                          e.issue == null;
+                                      final hint = hints[e.id];
+                                      final muted = e.folder && e.issue != null
+                                          ? const Color(0xff686868)
+                                          : null;
+                                      return InkWell(
+                                        key: ValueKey(e.id),
+                                        onLongPress: () => _details(e),
+                                        onTap: !actions
+                                            ? null
+                                            : () {
+                                                if (e.folder ||
+                                                    e.kind == 'mount') {
+                                                  if (e.requiresAccess) {
+                                                    _requestAccess(e.path);
+                                                  } else {
+                                                    _open(e.path);
+                                                  }
+                                                } else if (e.canTrash) {
+                                                  _toggle(e);
+                                                }
+                                              },
+                                        child: Row(
+                                          children: [
+                                            SelectionRing(
+                                              name: e.name,
+                                              selected: selected.contains(e.id),
+                                              onPressed: actions && e.selectable
+                                                  ? () => _toggle(e)
+                                                  : null,
+                                            ),
+                                            Icon(
+                                              e.folder
+                                                  ? Icons.folder_outlined
+                                                  : e.kind == 'mount'
+                                                  ? Icons.storage
+                                                  : e.kind == 'link'
+                                                  ? Icons.link
+                                                  : Icons.description_outlined,
+                                              size: 18,
+                                              color: muted,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: EntryName(
+                                                e.name,
+                                                muted: muted != null,
+                                                trashUnavailable:
+                                                    (e.folder ||
+                                                        e.kind == 'mount') &&
+                                                    !e.canTrash,
+                                              ),
+                                            ),
+                                            if (hint != null)
+                                              Tooltip(
+                                                message: hint,
+                                                triggerMode:
+                                                    TooltipTriggerMode.manual,
+                                                child: const Icon(
+                                                  Icons
+                                                      .tips_and_updates_outlined,
+                                                  size: 18,
+                                                ),
+                                              ),
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                  ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (awaitingSize &&
+                                                      !session.cancelled)
+                                                    const PendingSizeDots()
+                                                  else if (!awaitingSize &&
+                                                      !e.requiresAccess)
+                                                    Text(sizeLabel(e)),
+                                                  if (e.containsLockedItems &&
+                                                      !e.requiresAccess)
+                                                    const SizedBox(width: 4),
+                                                  if (e.requiresAccess ||
+                                                      e.containsLockedItems)
+                                                    Tooltip(
+                                                      message: e.requiresAccess
+                                                          ? 'Folder access required'
+                                                          : 'Contains items that require access',
+                                                      child: const Icon(
+                                                        Icons.lock_outline,
+                                                        size: 16,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
                           ),
-                          const PopupMenuItem(
-                            value: 'Guide',
-                            child: Text('Guide'),
+                          const Divider(),
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                loading || error != null
+                                    ? 'Items: —'
+                                    : '${rows.length} items',
+                                style: totalsStyle,
+                              ),
+                              Text(
+                                'Measured Size: $totalSize',
+                                style: totalsStyle,
+                              ),
+                              if (selected.isNotEmpty)
+                                SelectionCount(
+                                  count: selected.length,
+                                  onClear: actions
+                                      ? () => setState(() {
+                                          selected.clear();
+                                          _clearAdvice();
+                                        })
+                                      : null,
+                                ),
+                              if (free != null)
+                                Text('${formatSize(free!)} available'),
+                              if (trashSelection.isNotEmpty)
+                                FilledButton.icon(
+                                  icon: const Icon(Icons.delete_outline),
+                                  label: Text(
+                                    trashSelection.length == selected.length
+                                        ? 'Move to Trash'
+                                        : 'Move ${trashSelection.length} to Trash',
+                                  ),
+                                  onPressed: actions ? _trash : null,
+                                ),
+                            ],
                           ),
                         ],
                       ),
+                      InactivePage(
+                        fs: widget.fs,
+                        scope: path,
+                        active: inactive,
+                        revision: inactiveRevision,
+                        ai: ai,
+                        configure: () => _models(forFolder: true),
+                        invalidate: (target) => _invalidate(target),
+                        onBusy: (value) => setState(() => inactiveBusy = value),
+                      ),
                     ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Home',
-                    onPressed: deleting ? null : () => _open(widget.fs.root),
-                    icon: const Icon(Icons.home_outlined),
-                  ),
-                  Expanded(
-                    child: Breadcrumbs(
-                      path: path,
-                      onOpen: deleting ? null : (value) => _open(value),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Refresh',
-                    onPressed: deleting
-                        ? null
-                        : () {
-                            if (accessDenied) {
-                              _requestAccess(path);
-                              return;
-                            }
-                            _invalidate(path);
-                            _open(path, same: true, keep: Set.of(selected));
-                          },
-                    icon: const Icon(Icons.refresh),
-                  ),
-                ],
-              ),
-              if (explanation != null)
-                _notice(
-                  explanation!,
-                  () => setState(() => explanation = null),
-                  key: const ValueKey('directory-explanation'),
                 ),
-              if (feedback != null)
-                _notice(feedback!, () => setState(() => feedback = null)),
-              const Divider(),
-              Expanded(
-                child: loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : error != null
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SelectableText(error!),
-                            if (accessDenied)
-                              TextButton(
-                                onPressed: () => _requestAccess(path),
-                                child: const Text('Retry access'),
-                              ),
-                          ],
-                        ),
-                      )
-                    : rows.isEmpty
-                    ? const Center(child: Text('Empty folder'))
-                    : ListView.builder(
-                        controller: scroll,
-                        itemExtent: extent,
-                        itemCount: rows.length,
-                        findChildIndexCallback: (key) {
-                          final i = rows.indexWhere(
-                            (e) => ValueKey(e.id) == key,
-                          );
-                          return i < 0 ? null : i;
-                        },
-                        itemBuilder: (context, i) {
-                          final e = rows[i];
-                          final awaitingSize =
-                              e.folder &&
-                              !e.requiresAccess &&
-                              e.bytes == null &&
-                              e.issue == null;
-                          final hint = hints[e.id];
-                          final muted = e.folder && e.issue != null
-                              ? const Color(0xff686868)
-                              : null;
-                          return InkWell(
-                            key: ValueKey(e.id),
-                            onLongPress: () => _details(e),
-                            onTap: !actions
-                                ? null
-                                : () {
-                                    if (e.folder || e.kind == 'mount') {
-                                      if (e.requiresAccess) {
-                                        _requestAccess(e.path);
-                                      } else {
-                                        _open(e.path);
-                                      }
-                                    } else if (e.eligible) {
-                                      _toggle(e);
-                                    }
-                                  },
-                            child: Row(
-                              children: [
-                                SelectionRing(
-                                  name: e.name,
-                                  selected: selected.contains(e.id),
-                                  onPressed:
-                                      actions && e.eligible && !e.requiresAccess
-                                      ? () => _toggle(e)
-                                      : null,
-                                ),
-                                Icon(
-                                  e.folder
-                                      ? Icons.folder_outlined
-                                      : e.kind == 'mount'
-                                      ? Icons.storage
-                                      : e.kind == 'link'
-                                      ? Icons.link
-                                      : Icons.description_outlined,
-                                  size: 18,
-                                  color: muted,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    e.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(color: muted),
-                                  ),
-                                ),
-                                if (hint != null)
-                                  Tooltip(
-                                    message: hint,
-                                    triggerMode: TooltipTriggerMode.manual,
-                                    child: const Icon(
-                                      Icons.tips_and_updates_outlined,
-                                      size: 18,
-                                    ),
-                                  ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (awaitingSize && !session.cancelled)
-                                        const PendingSizeDots()
-                                      else if (!awaitingSize &&
-                                          !e.requiresAccess)
-                                        Text(sizeLabel(e)),
-                                      if (e.containsLockedItems &&
-                                          !e.requiresAccess)
-                                        const SizedBox(width: 4),
-                                      if (e.requiresAccess ||
-                                          e.containsLockedItems)
-                                        Tooltip(
-                                          message: e.requiresAccess
-                                              ? 'Folder access required'
-                                              : 'Contains items that require access',
-                                          child: const Icon(
-                                            Icons.lock_outline,
-                                            size: 16,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              const Divider(),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    loading || error != null
-                        ? 'Items: —'
-                        : '${rows.length} items',
-                    style: totalsStyle,
-                  ),
-                  Text('Measured Size: $totalSize', style: totalsStyle),
-                  if (selected.isNotEmpty) Text('${selected.length} selected'),
-                  if (free != null) Text('${formatSize(free!)} available'),
-                  if (selected.isNotEmpty)
-                    FilledButton.icon(
-                      icon: const Icon(Icons.delete_outline),
-                      label: const Text('Move to Trash'),
-                      onPressed: actions ? _trash : null,
-                    ),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -126,14 +126,18 @@ static void children(const fs::path& path, Visitor visit) {
   if (GetLastError() != ERROR_NO_MORE_FILES)
     throw WinFailure("Directory listing interrupted");
 }
-static void list(const fs::path& path, bool followMount) {
+static void list(const fs::path& path, bool followMount, const wchar_t* volumeId, const wchar_t* fileId) {
+  const bool dated = volumeId != nullptr;
   auto parent = openItem(path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
                          false, followMount);
-  if (inspect(parent.get()).reparse())
+  const auto identity = inspect(parent.get());
+  if (dated && (identity.volume != utf8(volumeId) || identity.id != utf8(fileId)))
+    throw std::runtime_error("Folder changed before expansion");
+  if (identity.reparse())
     throw std::runtime_error("Link targets are excluded");
   children(path, [&](const WIN32_FIND_DATAW& data) {
     auto child = path / data.cFileName;
-    string kind, volume, id;
+    string kind, volume, id, modified;
     uint64_t size = 0, allocated = 0;
     bool eligible = false;
     try {
@@ -151,6 +155,7 @@ static void list(const fs::path& path, bool followMount) {
       }
       volume = item.volume;
       id = item.id;
+      if (dated) modified = std::to_string(item.modified);
       size = item.logical;
       allocated = item.allocated;
       eligible = kind != "locked-folder" && kind != "unavailable" &&
@@ -168,6 +173,7 @@ static void list(const fs::path& path, bool followMount) {
     number(size);
     number(allocated);
     field(eligible ? "yes" : "no");
+    if (dated) field(modified);
   });
   if (path == path.root_path()) {
     for (const auto& drive : drives()) {
@@ -179,6 +185,7 @@ static void list(const fs::path& path, bool followMount) {
       number(0);
       number(0);
       field("no");
+      if (dated) field("");
     }
   }
 }
@@ -186,6 +193,7 @@ struct Total {
   uint64_t logical = 0, allocated = 0;
   string issue;
   bool locked = false, containsLocked = false;
+  long long latestContent = INT64_MIN;
   void skip(string reason, bool access) {
     if (issue.empty()) issue = std::move(reason);
     containsLocked |= access;
@@ -199,7 +207,7 @@ class Walker {
  public:
   bool stream = false;
   bool entered = false;
-  long long now = 0;
+  long long now = 0, inactiveBefore = 0;
   uint64_t coverage = 0, skipped = 0;
   std::map<string, Cached> cache;
   std::set<string> counted;
@@ -241,10 +249,16 @@ class Walker {
           current.id != item.id)
         throw WinFailure("Folder changed during scan", ERROR_FILE_INVALID);
       entered = true;
-      eligible = !now && canRecycle(path, dir.get(), current);
+      eligible = !now && !inactiveBefore && canRecycle(path, dir.get(), current);
       children(path, [&](const WIN32_FIND_DATAW& data) {
         auto child = path / data.cFileName;
         if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+          if (inactiveBefore) {
+            total.latestContent = std::max(total.latestContent,
+                static_cast<long long>(pair64(data.ftLastWriteTime.dwHighDateTime,
+                                             data.ftLastWriteTime.dwLowDateTime) / 10000000) - 11644473600LL);
+            if (isVolumeFolder(child)) total.skip("Contains a mount", false);
+          }
           gap(child, true);
           return;
         }
@@ -252,11 +266,14 @@ class Walker {
           auto h = openItem(child);
           auto entry = inspect(h.get());
           if (entry.reparse() || entry.volume != item.volume) {
+            if (inactiveBefore) total.skip("Volume or entry changed", false);
             gap(child, true);
             return;
           }
+          if (inactiveBefore) total.latestContent = std::max(total.latestContent, entry.modified);
           if (entry.directory()) {
             Total part = walk(child, entry);
+            total.latestContent = std::max(total.latestContent, part.latestContent);
             total.logical += part.logical;
             total.allocated += part.allocated;
             if (!part.issue.empty())
@@ -279,6 +296,11 @@ class Walker {
           gap(child, false);
         }
       });
+      if (inactiveBefore && total.logical && total.issue.empty() && total.latestContent < inactiveBefore) {
+        field(name); field(item.volume); field(item.id); number(total.logical);
+        field(std::to_string(total.latestContent));
+        field(canRecycle(path, dir.get(), current) ? "yes" : "no");
+      }
     } catch (const WinFailure& e) {
       total.locked = denied(e.code);
       total.skip(e.what(), false);
@@ -329,16 +351,19 @@ int wmain(int argc, wchar_t** argv) {
         path.native().rfind(L"\\\\.", 0) == 0)
       throw std::runtime_error("Expected a normalized absolute path");
     bool followMount = false;
-    if ((op == L"list" || op == L"recent") && isVolumeFolder(path)) {
-      const int first = op == L"list" ? 3 : 4;
+    const bool listing = op == L"list" || op == L"list-dated";
+    const bool dated = op == L"list-dated";
+    if (dated && argc < 5) throw std::runtime_error("Missing folder identity");
+    if ((listing || op == L"recent" || op == L"inactive") && isVolumeFolder(path)) {
+      const int first = dated ? 5 : listing ? 3 : 4;
       for (int i = first; i < argc; ++i)
         if (!_wcsicmp(argv[i], path.c_str())) followMount = true;
       if (!followMount)
         throw WinFailure("Open the mounted volume to allow access",
                          ERROR_ACCESS_DENIED);
     }
-    if (op == L"list") {
-      list(path, followMount);
+    if (listing) {
+      list(path, followMount, dated ? argv[3] : nullptr, dated ? argv[4] : nullptr);
       return 0;
     }
     if (op == L"space") {
@@ -351,6 +376,17 @@ int wmain(int argc, wchar_t** argv) {
     auto handle = openItem(path, FILE_READ_ATTRIBUTES, true, followMount);
     auto item = inspect(handle.get());
     Walker walker;
+    if (op == L"inactive" && argc >= 4) {
+      walker.inactiveBefore = std::stoll(argv[3]);
+      if (walker.inactiveBefore <= 0 || !item.directory() || item.reparse())
+        throw std::runtime_error("Invalid inactivity scan");
+      auto total = walker.walk(path, item, followMount);
+      if (total.locked) return 77;
+      if (!walker.entered) throw std::runtime_error(total.issue);
+      field(""); field(""); field(""); number(0); number(0);
+      field(total.issue.empty() ? "complete" : "partial");
+      return 0;
+    }
     if (op == L"recent" && argc >= 4) {
       walker.now = std::stoll(argv[3]);
       if (walker.now <= 0 || !item.directory() || item.reparse())

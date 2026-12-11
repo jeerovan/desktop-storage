@@ -147,6 +147,86 @@ class _PendingSizeDotsState extends State<PendingSizeDots> {
   }
 }
 
+class EntryName extends StatelessWidget {
+  const EntryName(
+    this.name, {
+    super.key,
+    this.trashUnavailable = false,
+    this.muted = false,
+  });
+  final String name;
+  final bool trashUnavailable, muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = Text(
+      name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: trashUnavailable || muted ? scheme.onSurfaceVariant : null,
+      ),
+    );
+    if (!trashUnavailable) return label;
+    return Row(
+      children: [
+        Flexible(child: label),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Cannot move to Trash',
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(
+                Icons.delete_outline,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+              Transform.rotate(
+                angle: 0.78,
+                child: Container(
+                  width: 17,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: scheme.onSurfaceVariant,
+                    border: Border.symmetric(
+                      horizontal: BorderSide(
+                        color: scheme.surface,
+                        width: 0.75,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class SelectionCount extends StatelessWidget {
+  const SelectionCount({super.key, required this.count, required this.onClear});
+  final int count;
+  final VoidCallback? onClear;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text('$count selected'),
+      IconButton(
+        tooltip: 'Clear selection',
+        onPressed: onClear,
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.close, size: 18),
+      ),
+    ],
+  );
+}
+
 class SelectionRing extends StatelessWidget {
   const SelectionRing({
     super.key,
@@ -210,15 +290,19 @@ class StorageGuide extends StatelessWidget {
       ),
       (
         'Gray folders and item details',
-        'A lock in the size column marks a folder that needs access. Open it to request permission. A gray folder could only be measured in part. Its size includes the files the scanner could read. Press and hold a row to see its details and any scan error. Links and other mounted filesystems are excluded from folder totals.',
+        'A lock in the size column marks a folder that needs access. Open it to request permission. A partially measured folder appears gray. Its size includes the files the scanner could read. Press and hold a row to see its details and any scan error. Links and other mounted filesystems are excluded from folder totals.',
       ),
       (
         'Selecting and moving items to Trash',
-        'Click a ring to select an item. A filled center marks a selection. Move to Trash uses the system trash, where you can restore the item. Protected locations cannot be selected. Moving an item to Trash may leave available space unchanged.',
+        'Click a ring to select an item. A filled center marks a selection. Move to Trash uses the system trash, where you can restore the item. A crossed-out trash can beside a gray folder name means you can select it for Ask AI. Only eligible selections appear in the Trash action. Moving an item to Trash may leave available space unchanged.',
+      ),
+      (
+        'Inactive folders',
+        'Inactive scans below the folder open in All. Choose 1, 3, 5 or 12 calendar months. A folder qualifies when its newest content modification is older than the cutoff. Links are not followed, and empty, zero-byte or partially scanned folders are excluded. Expand a folder to explore its contents. Sort by size or oldest modification, select folders with the rings, and confirm Move to Trash. Ask AI previews metadata about the selection or the matching folders. An old modification date does not show when a file was last used.',
       ),
       (
         'Asking AI',
-        'Choose AI from the three-dot menu to add and select named models or analyze measured storage across folders. Review the destination and size distribution before sending an analysis. Ask AI previews the full folder path and immediate entries before sending. File contents stay on this device. Suggestions are advisory. You choose which items to move to Trash.',
+        'Choose AI from the three-dot menu to add and select named models or analyze measured storage across folders. Review the destination and size distribution before sending an analysis. Ask AI previews the current path and the entries you selected. With nothing selected it previews the directory listing. File contents stay on this device. Suggestions are advisory. You choose which items to move to Trash.',
       ),
     ];
     return Scaffold(

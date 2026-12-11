@@ -42,6 +42,45 @@ Future<void> main(List<String> args) async {
   }
 
   try {
+    final archive = await Directory(
+      p.join(fixture.path, 'inactive-archive'),
+    ).create();
+    final oldFile = await File(
+      p.join(archive.path, 'receipt'),
+    ).writeAsString('four');
+    final old = DateTime.now().subtract(const Duration(days: 180));
+    await oldFile.setLastModified(old);
+    final cutoff =
+        (DateTime.now()
+                    .subtract(const Duration(days: 90))
+                    .millisecondsSinceEpoch ~/
+                1000)
+            .toString();
+    final inactive = await run(['inactive', fixture.path, cutoff]);
+    final archiveIndex = inactive.indexOf(archive.path);
+    verify(
+      archiveIndex >= 0 &&
+          inactive[archiveIndex + 3] == '4' &&
+          int.parse(inactive[archiveIndex + 4]) ==
+              old.millisecondsSinceEpoch ~/ 1000,
+      'Old content should qualify even if its directory was just created',
+    );
+    final dated = await run([
+      'list-dated',
+      archive.path,
+      inactive[archiveIndex + 1],
+      inactive[archiveIndex + 2],
+    ]);
+    verify(
+      dated[7] == inactive[archiveIndex + 4],
+      'Expanded file shows the actual modification time',
+    );
+    await oldFile.setLastModified(DateTime.now());
+    verify(
+      !(await run(['inactive', fixture.path, cutoff])).contains(archive.path),
+      'A newly modified descendant excludes its folder',
+    );
+    await archive.delete(recursive: true);
     final root = p.rootPrefix(fixture.path);
     verify((await run(['volumes'])).contains(root), 'System volume missing');
     verify(

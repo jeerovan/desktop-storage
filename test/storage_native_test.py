@@ -13,6 +13,52 @@ def invoke(*args):
     return subprocess.run([HELPER, *map(str, args)], stdin=subprocess.DEVNULL, capture_output=True)
 
 class StorageTests(unittest.TestCase):
+    def test_inactive_uses_recursive_content_dates_and_excludes_empty_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            cold = root / 'mixed' / 'archive'
+            cold.mkdir(parents=True)
+            old = int(time.time()) - 120 * 86400
+            item = cold / 'old.txt'
+            item.write_bytes(b'archive')
+            os.utime(item, (old, old))
+            (root / 'mixed' / 'new.txt').write_text('recent')
+            (root / 'empty').mkdir()
+            (root / 'zero').mkdir()
+            (root / 'zero' / 'empty.txt').touch()
+            result = invoke('inactive', root, old + 30 * 86400)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fields = result.stdout.split(b'\0')[:-1]
+            records = {fields[i]: fields[i+1:i+6] for i in range(0, len(fields), 6)}
+            self.assertEqual(set(records) - {b''}, {os.fsencode(cold)})
+            record = records[os.fsencode(cold)]
+            self.assertEqual(record[2:4], [b'7', str(old).encode()])
+            listed = invoke('list-dated', cold, *[v.decode() for v in record[:2]])
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            self.assertEqual(listed.stdout.split(b'\0')[7], str(old).encode())
+            self.assertNotEqual(invoke('list-dated', cold, 'wrong', 'id').returncode, 0)
+
+    def test_inactive_cutoff_is_strict_and_includes_child_directory_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / 'alpha'
+            child = folder / 'nested'
+            child.mkdir(parents=True)
+            file = child / 'item'
+            file.write_bytes(b'abcd')
+            cutoff = int(time.time()) - 86400
+            def folders():
+                result = invoke('inactive', root, cutoff)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return set(result.stdout.split(b'\0')[:-1:6])
+            os.utime(file, (cutoff, cutoff))
+            self.assertNotIn(os.fsencode(child), folders())
+            os.utime(file, (cutoff-2, cutoff-2))
+            self.assertIn(os.fsencode(child), folders())
+            self.assertNotIn(os.fsencode(folder), folders())
+            os.utime(child, (cutoff-1, cutoff-1))
+            self.assertIn(os.fsencode(folder), folders())
+
     def test_recent_reports_direct_allocated_bytes_and_file_times(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
